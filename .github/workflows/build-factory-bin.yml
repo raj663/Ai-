@@ -1,16 +1,50 @@
-name: Build ESP32 Factory BIN
+name: Build ESP32 Factory BIN (Advanced)
 
 on:
   push:
     branches: [ "main", "master" ]
+    paths:
+      - "**.ino"
+      - "**.h"
+      - "**.hpp"
+      - "**.cpp"
+      - "**.py"
+      - "requirements.txt"
+      - ".github/workflows/build-factory-bin.yml"
+  pull_request:
+    branches: [ "main", "master" ]
   workflow_dispatch:
+    inputs:
+      arduino_cli_version:
+        description: "Arduino CLI release version"
+        required: false
+        default: "1.1.1"
+      esp32_core_version:
+        description: "ESP32 Arduino core version"
+        required: false
+        default: "3.1.1"
+      flash_size:
+        description: "Flash size for factory.bin merge"
+        required: false
+        default: "4MB"
+
+concurrency:
+  group: esp32-factory-bin-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
+env:
+  FQBN: esp32:esp32:esp32:PartitionScheme=huge_app
+  ARDUINO_CLI_VERSION: ${{ inputs.arduino_cli_version || '1.1.1' }}
+  ESP32_CORE_VERSION: ${{ inputs.esp32_core_version || '3.1.1' }}
+  FLASH_SIZE: ${{ inputs.flash_size || '4MB' }}
+
 jobs:
-  build:
+  build-factory-bin:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -19,69 +53,132 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify root layout
+      - name: Detect & stage sketch + bridge layout
         run: |
-          test -f JarvisGemini.ino
-          test -f Settings.h
-          test -f Display.h
-          test -f GeminiLive.h
-          test -f App.h
-          test -f server.py
-          test -f requirements.txt
+          set -euo pipefail
+          INO_PATH=$(find . -maxdepth 3 -name "JarvisGemini.ino" ! -path "./build_out/*" ! -path "./.github/*" | head -n 1)
+          test -n "$INO_PATH"
+
+          rm -rf staged_sketch build_out artifacts
+          mkdir -p staged_sketch build_out artifacts
+
+          SRC_DIR=$(dirname "$INO_PATH")
+          cp -f "$SRC_DIR"/*.ino "$SRC_DIR"/*.h "$SRC_DIR"/*.hpp "$SRC_DIR"/*.cpp staged_sketch/ 2>/dev/null || true
+          test -f staged_sketch/JarvisGemini.ino
+          test -f staged_sketch/Settings.h
+          test -f staged_sketch/Display.h
+          test -f staged_sketch/GeminiLive.h
+          test -f staged_sketch/App.h
+
+          echo "STAGED_DIR=$PWD/staged_sketch" >> "$GITHUB_ENV"
+          ls -la staged_sketch
+
+      - name: Validate Python bridge syntax (if present)
+        run: |
+          set -euo pipefail
+          SERVER_PY=$(find . -maxdepth 3 -name "server.py" | head -n 1 || true)
+          if [ -n "$SERVER_PY" ]; then
+            python3 -m py_compile "$SERVER_PY"
+            echo "Verified Python syntax: $SERVER_PY"
+          else
+            echo "No server.py found; skipping Python check."
+          fi
 
       - name: Setup Python & esptool
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --upgrade pip && pip install "esptool>=4.7,<5.0"
+          cache: "pip"
+      - run: |
+          python -m pip install --upgrade pip
+          pip install "esptool>=4.7,<5.0"
 
-      - name: Install Arduino CLI
-        uses: arduino/setup-arduino-cli@v1
+      - name: Cache Arduino CLI, ESP32 Core & Libraries
+        id: cache-arduino
+        uses: actions/cache@v4
         with:
-          version: latest
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+            ~/.local/bin/arduino-cli
+          key: arduino-esp32-${{ runner.os }}-${{ env.ARDUINO_CLI_VERSION }}-${{ env.ESP32_CORE_VERSION }}-u8g2-v1
 
-      - name: Install ESP32 core 3.1.1 & U8g2 library
+      - name: Install Arduino CLI (pinned + GitHub API fallback)
         run: |
-          arduino-cli config init
-          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli core update-index
-          arduino-cli core install esp32:esp32@3.1.1
-          arduino-cli lib install "U8g2"
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Validate Python bridge syntax
-        run: |
-          python -m py_compile server.py
+          if [ -x "$HOME/.local/bin/arduino-cli" ]; then
+            "$HOME/.local/bin/arduino-cli" version
+            exit 0
+          fi
 
-      - name: Stage sketch into JarvisGemini folder
-        run: |
-          mkdir -p JarvisGemini
-          cp JarvisGemini.ino Settings.h Display.h GeminiLive.h App.h JarvisGemini/
+          VER="${ARDUINO_CLI_VERSION}"
+          URL="https://github.com/arduino/arduino-cli/releases/download/v${VER}/arduino-cli_${VER}_Linux_64bit.tar.gz"
+          echo "Downloading Arduino CLI v${VER}..."
+          if ! curl -fsSL --retry 4 --retry-delay 2 "$URL" -o /tmp/arduino-cli.tar.gz; then
+            API_TAG=$(curl -fsSL https://api.github.com/repos/arduino/arduino-cli/releases/latest | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'].lstrip('v'))" || echo "1.1.1")
+            URL="https://github.com/arduino/arduino-cli/releases/download/v${API_TAG}/arduino-cli_${API_TAG}_Linux_64bit.tar.gz"
+            curl -fsSL --retry 4 --retry-delay 2 "$URL" -o /tmp/arduino-cli.tar.gz
+          fi
 
-      - name: Compile JarvisGemini sketch (30-pin ESP32, huge_app)
+          tar -xzf /tmp/arduino-cli.tar.gz -C "$HOME/.local/bin" arduino-cli
+          chmod +x "$HOME/.local/bin/arduino-cli"
+          "$HOME/.local/bin/arduino-cli" version
+
+      - name: Install ESP32 core & U8g2 library
         run: |
-          mkdir -p build_out
-          arduino-cli compile \
-            --fqbn esp32:esp32:esp32:PartitionScheme=huge_app \
+          set -euo pipefail
+          CLI="$HOME/.local/bin/arduino-cli"
+          "$CLI" config init --overwrite
+          "$CLI" config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          "$CLI" core update-index
+          if ! "$CLI" core list | grep -q "esp32:esp32.*${ESP32_CORE_VERSION}"; then
+            "$CLI" core install "esp32:esp32@${ESP32_CORE_VERSION}"
+          fi
+          if ! "$CLI" lib list | grep -q "U8g2"; then
+            "$CLI" lib install "U8g2"
+          fi
+
+      - name: Compile ESP32 firmware (huge_app)
+        run: |
+          set -euo pipefail
+          CLI="$HOME/.local/bin/arduino-cli"
+          "$CLI" compile \
+            --fqbn "${FQBN}" \
             --warnings all \
             --output-dir build_out \
-            JarvisGemini
+            "${STAGED_DIR}"
+          ls -lh build_out
 
-      - name: Merge into factory.bin
+      - name: Merge bootloader, partitions, boot_app0 & app into factory.bin
         run: |
+          set -euo pipefail
           BOOT_APP0=$(find "$HOME/.arduino15/packages/esp32" -name "boot_app0.bin" 2>/dev/null | head -n 1)
           test -n "$BOOT_APP0"
-          python -m esptool --chip esp32 merge_bin -o factory.bin \
-            --flash_mode dio --flash_freq 40m --flash_size 4MB \
+
+          python -m esptool --chip esp32 merge_bin \
+            -o artifacts/factory.bin \
+            --flash_mode dio \
+            --flash_freq 40m \
+            --flash_size "${FLASH_SIZE}" \
             0x1000 build_out/JarvisGemini.ino.bootloader.bin \
             0x8000 build_out/JarvisGemini.ino.partitions.bin \
             0xe000 "$BOOT_APP0" \
             0x10000 build_out/JarvisGemini.ino.bin
-          ls -lh factory.bin
 
-      - name: Upload factory.bin artifact
+          cp -f build_out/JarvisGemini.ino.bin artifacts/firmware-ota.bin
+          sha256sum artifacts/factory.bin artifacts/firmware-ota.bin > artifacts/SHA256SUMS.txt
+          cat artifacts/SHA256SUMS.txt
+
+      - name: Upload factory.bin & release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: jarvis-esp32-factory-bin
-          path: factory.bin
+          path: |
+            artifacts/factory.bin
+            artifacts/firmware-ota.bin
+            artifacts/SHA256SUMS.txt
           if-no-files-error: true
-          
+          retention-days: 30
