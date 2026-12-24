@@ -19,15 +19,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify bundle layout
+      - name: Verify root layout
         run: |
-          test -f JarvisGemini/JarvisGemini.ino
-          test -f JarvisGemini/Settings.h
-          test -f JarvisGemini/Display.h
-          test -f JarvisGemini/GeminiLive.h
-          test -f JarvisGemini/App.h
-          test -f bridge/server.py
-          test -f bridge/requirements.txt
+          test -f JarvisGemini.ino
+          test -f Settings.h
+          test -f Display.h
+          test -f GeminiLive.h
+          test -f App.h
+          test -f server.py
+          test -f requirements.txt
 
       - name: Setup Python & esptool
         uses: actions/setup-python@v5
@@ -50,7 +50,12 @@ jobs:
 
       - name: Validate Python bridge syntax
         run: |
-          python -m py_compile bridge/server.py
+          python -m py_compile server.py
+
+      - name: Stage sketch into JarvisGemini folder
+        run: |
+          mkdir -p JarvisGemini
+          cp JarvisGemini.ino Settings.h Display.h GeminiLive.h App.h JarvisGemini/
 
       - name: Compile JarvisGemini sketch (30-pin ESP32, huge_app)
         run: |
