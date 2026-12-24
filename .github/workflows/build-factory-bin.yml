@@ -56,22 +56,22 @@ jobs:
       - name: Detect & stage sketch + bridge layout
         run: |
           set -euo pipefail
-          INO_PATH=$(find . -maxdepth 3 -name "JarvisGemini.ino" ! -path "./build_out/*" ! -path "./.github/*" | head -n 1)
+          INO_PATH=$(find . -maxdepth 3 -name "JarvisGemini.ino" ! -path "./build_out/*" ! -path "./JarvisGemini/*" ! -path "./.github/*" | head -n 1)
           test -n "$INO_PATH"
 
-          rm -rf staged_sketch build_out artifacts
-          mkdir -p staged_sketch build_out artifacts
+          rm -rf JarvisGemini staged_sketch build_out artifacts
+          mkdir -p JarvisGemini build_out artifacts
 
           SRC_DIR=$(dirname "$INO_PATH")
-          cp -f "$SRC_DIR"/*.ino "$SRC_DIR"/*.h "$SRC_DIR"/*.hpp "$SRC_DIR"/*.cpp staged_sketch/ 2>/dev/null || true
-          test -f staged_sketch/JarvisGemini.ino
-          test -f staged_sketch/Settings.h
-          test -f staged_sketch/Display.h
-          test -f staged_sketch/GeminiLive.h
-          test -f staged_sketch/App.h
+          cp -f "$SRC_DIR"/*.ino "$SRC_DIR"/*.h "$SRC_DIR"/*.hpp "$SRC_DIR"/*.cpp JarvisGemini/ 2>/dev/null || true
+          test -f JarvisGemini/JarvisGemini.ino
+          test -f JarvisGemini/Settings.h
+          test -f JarvisGemini/Display.h
+          test -f JarvisGemini/GeminiLive.h
+          test -f JarvisGemini/App.h
 
-          echo "STAGED_DIR=$PWD/staged_sketch" >> "$GITHUB_ENV"
-          ls -la staged_sketch
+          echo "STAGED_DIR=$PWD/JarvisGemini" >> "$GITHUB_ENV"
+          ls -la JarvisGemini
 
       - name: Validate Python bridge syntax (if present)
         run: |
@@ -101,7 +101,7 @@ jobs:
             ~/.arduino15
             ~/Arduino/libraries
             ~/.local/bin/arduino-cli
-          key: arduino-esp32-${{ runner.os }}-${{ env.ARDUINO_CLI_VERSION }}-${{ env.ESP32_CORE_VERSION }}-u8g2-v1
+          key: arduino-esp32-${{ runner.os }}-${{ env.ARDUINO_CLI_VERSION }}-${{ env.ESP32_CORE_VERSION }}-u8g2-v2
 
       - name: Install Arduino CLI (pinned + GitHub API fallback)
         run: |
@@ -158,17 +158,25 @@ jobs:
           BOOT_APP0=$(find "$HOME/.arduino15/packages/esp32" -name "boot_app0.bin" 2>/dev/null | head -n 1)
           test -n "$BOOT_APP0"
 
+          BOOT_BIN=$(find build_out -maxdepth 1 -name "*.bootloader.bin" | head -n 1)
+          PART_BIN=$(find build_out -maxdepth 1 -name "*.partitions.bin" | head -n 1)
+          APP_BIN=$(find build_out -maxdepth 1 -name "*.ino.bin" | head -n 1)
+
+          test -n "$BOOT_BIN"
+          test -n "$PART_BIN"
+          test -n "$APP_BIN"
+
           python -m esptool --chip esp32 merge_bin \
             -o artifacts/factory.bin \
             --flash_mode dio \
             --flash_freq 40m \
             --flash_size "${FLASH_SIZE}" \
-            0x1000 build_out/JarvisGemini.ino.bootloader.bin \
-            0x8000 build_out/JarvisGemini.ino.partitions.bin \
+            0x1000 "$BOOT_BIN" \
+            0x8000 "$PART_BIN" \
             0xe000 "$BOOT_APP0" \
-            0x10000 build_out/JarvisGemini.ino.bin
+            0x10000 "$APP_BIN"
 
-          cp -f build_out/JarvisGemini.ino.bin artifacts/firmware-ota.bin
+          cp -f "$APP_BIN" artifacts/firmware-ota.bin
           sha256sum artifacts/factory.bin artifacts/firmware-ota.bin > artifacts/SHA256SUMS.txt
           cat artifacts/SHA256SUMS.txt
 
